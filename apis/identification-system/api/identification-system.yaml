@@ -3,7 +3,10 @@ openapi: 3.0.3
 
 info:
   title: The Maryland Test Facility Identification System Interface
-  description: Application Programming Interface for receiving identification system requests from the MdTF Backend. Identification systems maintain an enrolled gallery of biometric templates and perform 1:N searches against that gallery.
+  description: Application Programming Interface for receiving identification system requests from
+    the MdTF Backend. Identification systems maintain an enrollment gallery of biometric references
+    and perform searches against that gallery. Each service instance holds exactly one gallery at a
+    time.
   version: 1.0.0
   contact:
     name: The MdTF
@@ -18,6 +21,7 @@ servers:
 
 tags:
   - name: Biometric Operations
+  - name: Gallery Management
   - name: Algorithm Information
 
 components:
@@ -33,9 +37,10 @@ components:
           type: string
           format: byte
           description: |
-            The captured image data, encoded as a base64 string. The image format is not sent separately; the
-            algorithm MUST determine it from the image content. The format MUST be one of the formats the
-            algorithm lists in Info.SupportedImageFormats. PNG MUST always be supported.
+            The captured biometric image, encoded as a base64 string. The image format is not sent
+            separately; the algorithm MUST determine it from the image content. The format MUST be
+            one of the formats the algorithm lists in Info.SupportedImageFormats. PNG MUST always be
+            supported.
           example: iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAEElEQVR4nGJiYGAABAAA//8ADAADcZGLFwAAAABJRU5ErkJggg==
           x-nullable: false
       required:
@@ -44,12 +49,12 @@ components:
     EnrollmentRequest:
       type: object
       description: |
-        A request to enroll a single biometric image into the gallery. A subject may
-        be enrolled with multiple images by submitting separate requests with the same
-        SubjectId and distinct ImageIds. The pair (SubjectId, ImageId) uniquely
-        identifies a single enrolled image within the gallery. Enrolling a (SubjectId,
-        ImageId) pair that already exists in the gallery MUST overwrite the existing
-        entry for that pair.
+        A request to enroll a single image, from which the algorithm creates one biometric reference
+        in the enrollment gallery. A subject may be enrolled with multiple biometric references by
+        submitting separate requests with the same SubjectId and distinct ImageIds. The pair
+        (SubjectId, ImageId) uniquely identifies a single enrolled biometric reference within the
+        gallery. Enrolling a (SubjectId, ImageId) pair that already exists in the gallery MUST
+        replace the existing biometric reference.
       properties:
         SubjectId:
           type: string
@@ -59,9 +64,9 @@ components:
         ImageId:
           type: string
           description: |
-            A unique identifier for this image within the subject's enrollment set.
-            The combination of SubjectId and ImageId uniquely identifies a single
-            enrolled image. Multiple images for the same subject are distinguished
+            An identifier for the biometric reference created from this image, unique among the
+            subject's references. The combination of SubjectId and ImageId uniquely identifies a
+            single biometric reference. Multiple references for the same subject are distinguished
             by different ImageId values.
           example: "image-001"
           x-nullable: false
@@ -75,70 +80,58 @@ components:
     Candidate:
       type: object
       description: |
-        A single candidate returned from a 1:N identification search. Each candidate
-        represents one enrolled subject and carries the similarity score produced
-        by the algorithm for that subject.
+        A single candidate returned from a search. Each candidate represents one enrolled subject,
+        carries the subject's similarity score, and identifies the biometric reference most
+        responsible for that score.
       properties:
         SubjectId:
           type: string
           description: The unique identifier of the enrolled subject.
           example: "subject-00042"
           x-nullable: false
+        ImageId:
+          type: string
+          description: |
+            The ImageId of the subject's biometric reference most responsible for Score. ImageId is
+            the identifier the MdTF Backend uses to tie a result back to a gallery object, so it is
+            REQUIRED and MUST be an ImageId that was enrolled under this SubjectId. If Score is the
+            similarity score of a single reference, ImageId MUST identify that reference. If the
+            algorithm combines several of the subject's references to produce Score (fusion), ImageId
+            MUST identify the reference that contributed most to it. How the algorithm arrives at the
+            score is up to the algorithm.
+          example: "image-001"
+          x-nullable: false
         Score:
           type: number
           format: float
           description: |
-            A similarity score produced by the algorithm for this candidate. Higher values
-            indicate greater similarity to the probe. Candidates MUST be returned in
-            descending order of Score (highest score first).
-          example: 9321
+            A similarity score produced by the algorithm for this candidate. Scores MUST be
+            higher-is-better: higher values indicate greater similarity to the probe. Algorithms
+            that natively produce distances or dissimilarities MUST convert them (e.g. by negating)
+            before returning them. Candidates MUST be returned in descending order of Score (highest
+            score first).
+          example: 0.83
           x-nullable: false
       required:
         - SubjectId
+        - ImageId
         - Score
 
-    VerificationRequest:
+    SearchRequest:
       type: object
       description: |
-        A request to compare two images against each other (1:1). The comparison is stateless: it does not
-        use the enrolled gallery.
-      properties:
-        ProbeImage:
-          $ref: '#/components/schemas/Image'
-        ReferenceImage:
-          $ref: '#/components/schemas/Image'
-      required:
-        - ProbeImage
-        - ReferenceImage
-
-    Comparison:
-      type: object
-      description: |
-        A similarity score for a single (1:1) verification operation.
-      properties:
-        Score:
-          type: number
-          format: float
-          description: A similarity score, as produced by the algorithm. Higher values indicate greater similarity.
-          example: 8734
-          x-nullable: false
-      required:
-        - Score
-
-    IdentificationRequest:
-      type: object
-      description: |
-        A request to search the enrolled gallery for the subject that best matches
-        the provided probe image.
+        A request to search the enrollment gallery for the candidates whose similarity scores
+        against the biometric probe are highest.
       properties:
         Image:
           $ref: '#/components/schemas/Image'
         MaxCandidates:
           type: integer
           description: |
-            The maximum number of candidates to return. The response list MUST contain
-            at most this many entries. If fewer enrolled subjects exist than MaxCandidates,
-            all enrolled subjects may be returned. Must be greater than or equal to 1.
+            The maximum number of candidates to return. The response list MUST contain at most this
+            many entries. If MaxCandidates is greater than or equal to the number of enrolled
+            subjects, the response MUST contain every enrolled subject. MUST be greater than or
+            equal to 1.
           example: 20
           minimum: 1
           x-nullable: false
@@ -146,22 +139,115 @@ components:
         - Image
         - MaxCandidates
 
-    IdentificationResult:
+    SearchResult:
       type: object
       description: |
-        The result of a 1:N identification search against the enrolled gallery.
-        Candidates are ordered from most to least similar to the probe.
+        The result of a search against the enrollment gallery. Candidates are ordered from most to
+        least similar to the probe.
       properties:
         Candidates:
           type: array
           description: |
-            An ordered list of candidates from the gallery, sorted in descending order
-            by Score. The list will contain at most MaxCandidates entries.
+            An ordered list of candidates from the enrollment gallery, sorted in descending order by
+            Score. The list will contain at most MaxCandidates entries, and MAY contain fewer (for
+            example when fewer subjects are enrolled than MaxCandidates).
           items:
             $ref: '#/components/schemas/Candidate'
           x-nullable: false
       required:
         - Candidates
+
+    GalleryInfo:
+      type: object
+      description: |
+        A description of the current contents of the enrollment gallery. The service holds a single
+        gallery, and this object lets the caller verify that the gallery loaded is the intended one:
+        compare the counts, the list of enrolled references, or the ContentDigest against the
+        expected gallery.
+      properties:
+        SubjectCount:
+          type: integer
+          minimum: 0
+          description: The number of distinct subjects currently enrolled in the gallery.
+          example: 1000
+          x-nullable: false
+        ImageCount:
+          type: integer
+          minimum: 0
+          description: |
+            The total number of biometric references currently enrolled in the gallery, across all
+            subjects. Always greater than or equal to SubjectCount.
+          example: 2000
+          x-nullable: false
+        ContentDigest:
+          type: string
+          description: |
+            A SHA-256 digest of the gallery contents, as lowercase hex, for a quick check that two
+            galleries are identical. It is computed over the enrolled references sorted by SubjectId
+            and then ImageId (ordinal, byte-wise comparison of the UTF-8 strings), where each
+            reference contributes the UTF-8 bytes of SubjectId, a newline character (0x0A), ImageId,
+            and a newline character. An empty gallery has the digest of empty input.
+          example: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+          x-nullable: false
+        Images:
+          type: array
+          description: |
+            Every biometric reference currently enrolled, sorted by SubjectId and then ImageId. The
+            list is empty for an empty gallery.
+          items:
+            $ref: '#/components/schemas/GalleryEntry'
+          x-nullable: false
+      required:
+        - SubjectCount
+        - ImageCount
+        - ContentDigest
+        - Images
+
+    GalleryEntry:
+      type: object
+      description: One enrolled biometric reference.
+      properties:
+        SubjectId:
+          type: string
+          description: The identifier of the subject the reference is enrolled under.
+          example: "subject-00042"
+          x-nullable: false
+        ImageId:
+          type: string
+          description: The identifier of the biometric reference, unique among the subject's references.
+          example: "image-001"
+          x-nullable: false
+      required:
+        - SubjectId
+        - ImageId
+
+    IdentificationThreshold:
+      type: object
+      description: |
+        A vendor-defined threshold for positive identification at one FPIR, for one gallery size.
+      properties:
+        GallerySize:
+          type: integer
+          minimum: 1
+          description: |
+            The number of enrolled subjects in the gallery for which the threshold was calibrated.
+            FPIR is the chance that a probe with no mate in the gallery returns a false positive,
+            and that chance grows with the number of subjects searched, so the same FPIR needs a
+            higher threshold for a larger gallery.
+          example: 1000
+        FPIR:
+          type: string
+          enum: ['1:1e3', '1:1e4', '1:1e5', '1:1e6']
+          description: The False Positive Identification Rate this threshold targets.
+          example: '1:1e3'
+        Threshold:
+          type: number
+          format: double
+          description: |
+            Threshold value, in the same units as Candidate.Score. Compared as
+            Score >= Threshold.
+          example: 0.64
+      required: [GallerySize, FPIR, Threshold]
 
     Info:
       type: object
@@ -183,14 +269,15 @@ components:
             - Iris
             - Palm
           description: |
-            A string enum describing the type of biometric images the algorithm is meant to process. An algorithm
-            declares exactly one modality, and its gallery holds images of that modality only. Cross-modality
-            comparison and multi-modal fusion are out of scope. To test several modalities, submit a separate
-            algorithm for each. Images of any other modality SHOULD be rejected with a 400.
+            A string enum describing the type of biometric images the algorithm is meant to process.
+            An algorithm declares exactly one modality, and its gallery holds images of that
+            modality only. Cross-modality comparison and multi-modal fusion are out of scope. To
+            test several modalities, submit a separate algorithm for each. Images of any other
+            modality SHOULD be rejected with a 400.
         SupportedImageFormats:
           type: array
           description: |
-            The image formats the algorithm accepts in Image.ImageData. Must include PNG.
+            The image formats the algorithm accepts in Image.ImageData. MUST include PNG.
           minItems: 1
           uniqueItems: true
           items:
@@ -227,85 +314,41 @@ components:
           example: 512
           maximum: 8192
         Test:
-          description: A string enum describing which collection event the algorithm is being submitted for.
+          description: A string enum describing which collection event the algorithm is being
+            submitted for.
           type: string
           enum:
             - MDTF_2025_IDENTIFICATION
-        IdentificationThresholds:
+        BiometricThresholds:
           description: |
-            A map of preset False Positive Identification Rates (FPIR) to vendor-provided threshold values.
-            Score values returned in Candidate objects from calls to /v1/identify indicate a positive
-            identification determination by the algorithm if they are greater than the provided threshold
-            value at the respective FPIR.
-            Note that threshold values are floats stored as strings and cannot exceed a length of 10 characters.
-            There are 5 required thresholds.
-          maxProperties: 5
-          type: object
-          properties:
-            1:500:
-              type: string
-              maxLength: 10
-            1:1e3:
-              type: string
-              maxLength: 10
-            1:1e4:
-              type: string
-              maxLength: 10
-            1:1e5:
-              type: string
-              maxLength: 10
-            1:1e6:
-              type: string
-              maxLength: 10
-          required:
-            - 1:500
-            - 1:1e3
-            - 1:1e4
-            - 1:1e5
-            - 1:1e6
+            Vendor-defined threshold values for positive identification. Scores are higher-is-better,
+            and the vendor chooses the threshold values. FPIR depends on the number of enrolled
+            subjects in the gallery, so each threshold is given for a stated GallerySize. A
+            Candidate Score greater than or equal to the Threshold (Score >= Threshold) indicates a
+            positive identification decision at that FPIR for a gallery of that size.
+
+            The GallerySize values that MUST be provided will be specified for each evaluation. For
+            each GallerySize provided, a threshold MUST be given for every FPIR value, and each
+            (GallerySize, FPIR) pair MUST appear only once.
+
+            Selecting a threshold: for a gallery of N subjects, the entries with the smallest listed
+            GallerySize that is greater than or equal to N are used. If N is larger than every listed
+            GallerySize, no threshold applies; the gallery is out of range for this algorithm, and
+            the MdTF Backend MUST treat this as an error (gallery preparation fails) rather than
+            using a smaller gallery's thresholds.
+          type: array
+          minItems: 4
+          items:
+            $ref: '#/components/schemas/IdentificationThreshold'
           example:
-            1:500: '7543'
-            1:1e3: '8730'
-            1:1e4: '9321'
-            1:1e5: '9863'
-            1:1e6: '9972'
-        VerificationThresholds:
-          description: |
-            A map of preset False Match Rates (FMR) to vendor-provided threshold values.
-            Score values returned from calls to /v1/verify indicate a matching determination by the
-            algorithm if they are greater than the provided threshold value at the respective FMR.
-            Note that threshold values are floats stored as strings and cannot exceed a length of 10 characters.
-            There are 5 required thresholds.
-          maxProperties: 5
-          type: object
-          properties:
-            1:500:
-              type: string
-              maxLength: 10
-            1:1e3:
-              type: string
-              maxLength: 10
-            1:1e4:
-              type: string
-              maxLength: 10
-            1:1e5:
-              type: string
-              maxLength: 10
-            1:1e6:
-              type: string
-              maxLength: 10
-          required:
-            - 1:500
-            - 1:1e3
-            - 1:1e4
-            - 1:1e5
-            - 1:1e6
-          example:
-            1:500: '7543'
-            1:1e3: '8730'
-            1:1e4: '9321'
-            1:1e5: '9863'
-            1:1e6: '9972'
+            - { GallerySize: 1000,  FPIR: '1:1e3', Threshold: 0.64 }
+            - { GallerySize: 1000,  FPIR: '1:1e4', Threshold: 0.68 }
+            - { GallerySize: 1000,  FPIR: '1:1e5', Threshold: 0.72 }
+            - { GallerySize: 1000,  FPIR: '1:1e6', Threshold: 0.78 }
+            - { GallerySize: 10000, FPIR: '1:1e3', Threshold: 0.81 }
+            - { GallerySize: 10000, FPIR: '1:1e4', Threshold: 0.87 }
+            - { GallerySize: 10000, FPIR: '1:1e5', Threshold: 0.91 }
+            - { GallerySize: 10000, FPIR: '1:1e6', Threshold: 0.99 }
       required:
         - AlgorithmName
         - AlgorithmVersion
@@ -316,53 +359,43 @@ components:
         - RecommendedMem
         - SupportedImageFormats
         - Test
-        - IdentificationThresholds
-        - VerificationThresholds
+        - BiometricThresholds
 
     RequestError:
       type: string
       description: |
-        Relevant and concise diagnostic information in the event of a client side error (e.g. malformed requests, or invalid
-        image encoding).
+        Relevant and concise diagnostic information in the event of a client side error (e.g.
+        malformed requests, or invalid image encoding).
       example: Unable to decode image data in a supported format.
 
     ServerError:
       type: string
       description: |
-        Relevant and concise diagnostic information in the event of a server side error
-        (e.g. invalid license, or failure to generate a template).
+        Relevant and concise diagnostic information in the event of a server side error (e.g.
+        invalid license, out of memory, or an unexpected internal failure).
       example: The internal license has expired.
 
   requestBodies:
     enrollment_request:
       description: |
-        A biometric image and a subject identifier to be enrolled into the gallery.
+        A biometric reference image, with the SubjectId and ImageId under which it is to be
+        enrolled.
       required: true
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/EnrollmentRequest'
 
-    verification_request:
+    search_request:
       description: |
-        A probe biometric image and a reference biometric image to compare to each other.
+        A probe biometric image and search parameters for a search of the gallery.
       required: true
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/VerificationRequest'
-
-    identification_request:
-      description: |
-        A probe biometric image and search parameters for a 1:N gallery search.
-      required: true
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/IdentificationRequest'
+            $ref: '#/components/schemas/SearchRequest'
 
   responses:
-
     infoResponse:
       description: info response object
       content:
@@ -371,21 +404,25 @@ components:
             $ref: '#/components/schemas/Info'
 
     enrollResponse:
-      description: Successful enrollment. The image has been added to or updated in the gallery. No response body is returned.
+      description: Successful enrollment. A biometric reference has been added to, or replaced in,
+        the gallery. No response body is returned.
 
-    identifyResponse:
-      description: Successful identification search.
+    searchResponse:
+      description: Successful search.
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/IdentificationResult'
+            $ref: '#/components/schemas/SearchResult'
 
-    verifyResponse:
-      description: Successful verification.
+    galleryInfoResponse:
+      description: Successful gallery query.
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Comparison'
+            $ref: '#/components/schemas/GalleryInfo'
+
+    galleryDeleteResponse:
+      description: Successful deletion. The gallery is empty. No response body is returned.
 
     BadRequest:
       description: Bad Request
@@ -405,23 +442,22 @@ paths:
 
   /v1/enroll:
     post:
-      summary: Enroll a subject into the gallery.
+      summary: Enroll a reference image for a subject into the enrollment gallery.
       description: |
-        This endpoint accepts a base64 encoded image (see Info.SupportedImageFormats), a SubjectId, and an ImageId.
-        The algorithm must extract a biometric template from the image and store it in
-        an internal gallery, keyed by the pair (SubjectId, ImageId).
+        This endpoint accepts a base64 encoded reference image (see Info.SupportedImageFormats), a
+        SubjectId, and an ImageId. The algorithm MUST create a biometric reference from the image
+        and store it in the gallery, identified by the pair (SubjectId, ImageId).
 
-        A subject may be enrolled with multiple images by submitting separate requests
-        with the same SubjectId and distinct ImageIds. If the (SubjectId, ImageId) pair
-        already exists in the gallery, the existing entry MUST be overwritten with the
-        newly provided image.
+        A subject can have multiple biometric references submitted as separate requests with the
+        same SubjectId and distinct ImageIds. If a biometric reference with the same (SubjectId,
+        ImageId) already exists, it MUST be replaced by one created from the newly provided image.
 
-        If a template cannot be extracted from the image (e.g. no face detected), the
-        algorithm MUST respond with a 400 and MUST NOT modify the gallery.
+        If the reference image cannot be processed (e.g. failure to extract), the algorithm MUST
+        respond with a 400 and MUST NOT modify the enrollment gallery.
 
-        The gallery persists across calls to this endpoint and is searched by
-        subsequent calls to /v1/identify. The gallery is cleared only when the
-        service is restarted.
+        The service holds a single enrollment gallery. It persists across calls to this endpoint and
+        is searched by subsequent calls to /v1/search. The gallery is emptied by a call to
+        DELETE /v1/gallery, or when the service is restarted.
       tags:
         - Biometric Operations
       operationId: EnrollSubject
@@ -435,59 +471,68 @@ paths:
         500:
           $ref: '#/components/responses/InternalServerError'
 
-  /v1/identify:
+  /v1/search:
     post:
-      summary: Search the gallery for candidates matching the probe image.
+      summary: Search the gallery with a biometric probe and return a biometric candidate list.
       description: |
-        This endpoint accepts a base64 encoded probe image (see Info.SupportedImageFormats) and a MaxCandidates
-        value. The algorithm must extract a biometric template from the probe image
-        and compare it against all subjects currently enrolled in the gallery.
+        This endpoint accepts a base64 encoded probe image (see Info.SupportedImageFormats) and a
+        MaxCandidates value.
 
-        The response is a list of Candidate objects sorted in descending order by
-        Score (most similar first). The list MUST contain at most MaxCandidates
-        entries.
+        The response is a list of Candidate objects sorted in descending order by Score (most
+        similar first). The list MUST contain at most MaxCandidates entries, and MAY contain fewer.
 
-        Each enrolled subject appears at most once in the list. If a subject has multiple
-        enrolled images, the Score for that subject is the highest score across its images.
+        Each enrolled subject appears at most once in the list. If a subject has multiple biometric
+        references, the Candidate's Score MUST represent the subject's similarity to the probe, and
+        the algorithm MAY use the highest score across that subject's references or fuse them. The
+        ImageId is REQUIRED either way: it MUST be an ImageId enrolled under that SubjectId and MUST
+        identify the reference most responsible for the Score (see Candidate.ImageId).
 
-        If the gallery is empty, the response MUST be a 200 with an empty
-        Candidates list. If a template cannot be extracted from the probe image, the
-        algorithm MUST respond with a 400.
+        If the gallery is empty, the response MUST be a 200 with an empty Candidates list. If the
+        probe image cannot be processed, the algorithm MUST respond with a 400.
       tags:
         - Biometric Operations
-      operationId: IdentifySubject
+      operationId: Search
       requestBody:
-        $ref: '#/components/requestBodies/identification_request'
+        $ref: '#/components/requestBodies/search_request'
       responses:
         200:
-          $ref: '#/components/responses/identifyResponse'
+          $ref: '#/components/responses/searchResponse'
         400:
           $ref: '#/components/responses/BadRequest'
         500:
           $ref: '#/components/responses/InternalServerError'
 
-  /v1/verify:
-    post:
-      summary: Compare two images to each other (1:1).
+  /v1/gallery:
+    get:
+      summary: Returns the contents of the current enrollment gallery.
       description: |
-        This endpoint accepts two base64 encoded images (see Info.SupportedImageFormats), a ProbeImage and a
-        ReferenceImage. The algorithm must extract a biometric template from each image, compare the two
-        templates, and return a single similarity score. Higher scores indicate greater similarity.
+        This endpoint returns the subject and reference counts, a ContentDigest, and the list of
+        every (SubjectId, ImageId) currently enrolled. It MUST reflect all successful calls to
+        /v1/enroll and DELETE /v1/gallery, and MUST return zero counts, an empty list and the empty
+        digest for an empty gallery (including after a service restart).
 
-        This operation is stateless. It does not read from or write to the enrolled gallery, and does not
-        require a prior call to /v1/enroll.
-
-        If a template cannot be extracted from either image, the algorithm MUST respond with a 400.
+        The caller uses it to determine whether the gallery loaded is the intended one, before a
+        search or when deciding whether to reload, and to confirm that a deletion took effect.
       tags:
-        - Biometric Operations
-      operationId: VerifyImages
-      requestBody:
-        $ref: '#/components/requestBodies/verification_request'
+        - Gallery Management
+      operationId: GetGallery
       responses:
         200:
-          $ref: '#/components/responses/verifyResponse'
-        400:
-          $ref: '#/components/responses/BadRequest'
+          $ref: '#/components/responses/galleryInfoResponse'
+        500:
+          $ref: '#/components/responses/InternalServerError'
+    delete:
+      summary: Delete every enrolled biometric reference from the gallery.
+      description: |
+        This endpoint removes all subjects and biometric references from the enrollment gallery. It
+        MUST be idempotent: deleting an empty gallery succeeds with a 204. After a successful call,
+        /v1/search MUST return an empty Candidates list until new enrollments are made.
+      tags:
+        - Gallery Management
+      operationId: DeleteGallery
+      responses:
+        204:
+          $ref: '#/components/responses/galleryDeleteResponse'
         500:
           $ref: '#/components/responses/InternalServerError'
 
